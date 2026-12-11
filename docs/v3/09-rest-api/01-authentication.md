@@ -16,12 +16,14 @@ API keys are created under [Administration → API keys](../06-administration/04
 
 Each key carries a scope, a list of role names. A key may call an operation only if one of its scopes is allowed to. Otherwise the call fails with `403`. [API scopes](../10-roles-permissions/09-api-scopes.md) lists the operations per scope.
 
+A company key can also be restricted to one or more projects. Such a key works only on its own projects and gets `403` for any other project and for company-wide calls. See [Restrict a key to projects](../06-administration/04-api-keys.md#restrict-a-key-to-projects).
+
 ## Status codes
 
 | Status | Meaning |
 |---|---|
 | `401` | The key is missing (`"API-key missing"`). |
-| `403` | The key is unknown or unpublished (`"Invalid API-key"`), or its scope does not allow the operation (`"API-key scope is limited"`). |
+| `403` | The key is unknown or unpublished (`"Invalid API-key"`), or its scope does not allow the operation (`"API-key scope is limited"`), or the key is restricted to other projects (`"API key is restricted to other projects"`). |
 
 Requests pass an API gateway before they reach ***TrustSource***. The gateway can answer on its own: `403` with `{"message": "Forbidden"}` when it does not accept the key, and `429` when your account's usage plan is exhausted. See [Errors & Responses](02-error-handling.md).
 
