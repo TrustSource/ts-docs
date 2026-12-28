@@ -1,0 +1,132 @@
+name: kb-sync-prd
+# Lifts the PRD chatbot knowledge base to the help pages of one ts-app release tag (see RELEASING.md).
+# Started by hand, from main, with the ts-app version that is deployed in PRD. DEV follows main (kb-sync).
+# Needs the variables of the GitHub environment "prd": HELP_KB_PRD_REGION, HELP_KB_PRD_ROLE_ARN,
+# HELP_KB_PRD_BUCKET, HELP_KB_PRD_ID and HELP_KB_PRD_DATA_SOURCE_ID (outputs of the PRD help stack).
+# The names differ from the DEV repository variables on purpose: a missing one can never fall back to DEV.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: ts-app version deployed in PRD (a tag of this repository, X.Y.Z)
+        required: true
+        type: string
+      dry_run:
+        description: build and show what would change, write nothing
+        required: true
+        type: boolean
+        default: true
+
+concurrency:
+  group: kb-sync-prd
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: prd
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TAG: ${{ inputs.tag }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      AWS_REGION: ${{ vars.HELP_KB_PRD_REGION }}
+      ROLE_ARN: ${{ vars.HELP_KB_PRD_ROLE_ARN }}
+      BUCKET: ${{ vars.HELP_KB_PRD_BUCKET }}
+      KB: ${{ vars.HELP_KB_PRD_ID }}
+      DS: ${{ vars.HELP_KB_PRD_DATA_SOURCE_ID }}
+    steps:
+      - name: Check the input and the environment variables
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::'$TAG' is not a version tag X.Y.Z"; exit 1; }
+          for name in AWS_REGION ROLE_ARN BUCKET KB DS; do
+            [ -n "${!name}" ] || { echo "::error::variable for $name is missing in the environment prd"; exit 1; }
+          done
+
+      # The build script comes from main (reviewed), only the pages come from the tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Build the pages of the tag
+        run: |
+          set -euo pipefail
+          git rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null || { echo "::error::tag $TAG does not exist"; exit 1; }
+          git worktree add --detach "$RUNNER_TEMP/release" "refs/tags/$TAG"
+          python3 tools/kb/build_kb.py --docs "$RUNNER_TEMP/release/docs" --out "$RUNNER_TEMP/kb"
+          pages=$(find "$RUNNER_TEMP/kb" -name '*.md' | wc -l)
+          # the sync deletes: refuse a build that is obviously incomplete
+          [ "$pages" -ge 100 ] || { echo "::error::only $pages pages built from $TAG"; exit 1; }
+
+          previous=$(git tag -l | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | awk -v t="$TAG" '$0 == t { print prev } { prev = $0 }')
+          {
+            echo "## Help of ts-app $TAG ($pages pages)"
+            if [ -n "$previous" ]; then
+              echo "Changed pages since tag $previous:"
+              echo '```'
+              git diff --name-status "refs/tags/$previous" "refs/tags/$TAG" -- docs
+              echo '```'
+            else
+              echo "There is no earlier version tag."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ env.ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Sync into the KB bucket
+        run: |
+          set -euo pipefail
+          if [ "$DRY_RUN" = "true" ]; then
+            aws s3 sync "$RUNNER_TEMP/kb" "s3://$BUCKET/" --delete --dryrun > "$RUNNER_TEMP/plan.txt"
+            {
+              echo "### Dry run, nothing written"
+              echo "Uploads: $(grep -c '^(dryrun) upload:' "$RUNNER_TEMP/plan.txt" || true), deletions: $(grep -c '^(dryrun) delete:' "$RUNNER_TEMP/plan.txt" || true)"
+              echo '```'
+              grep '^(dryrun) delete:' "$RUNNER_TEMP/plan.txt" || true
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            aws s3 sync "$RUNNER_TEMP/kb" "s3://$BUCKET/" --delete --only-show-errors
+          fi
+
+      - name: Start and wait for the ingestion
+        if: ${{ !inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          JOB=$(aws bedrock-agent start-ingestion-job --knowledge-base-id "$KB" --data-source-id "$DS" \
+            --description "ts-docs tag $TAG" --query ingestionJob.ingestionJobId --output text)
+          echo "ingestion job $JOB started"
+          for _ in $(seq 1 90); do
+            STATUS=$(aws bedrock-agent get-ingestion-job --knowledge-base-id "$KB" --data-source-id "$DS" \
+              --ingestion-job-id "$JOB" --query ingestionJob.status --output text)
+            case "$STATUS" in
+              COMPLETE)
+                {
+                  echo "### Ingestion $JOB complete"
+                  echo '```'
+                  aws bedrock-agent get-ingestion-job --knowledge-base-id "$KB" --data-source-id "$DS" \
+                    --ingestion-job-id "$JOB" --query ingestionJob.statistics --output table
+                  echo '```'
+                } | tee -a "$GITHUB_STEP_SUMMARY"
+                exit 0 ;;
+              FAILED|STOPPED)
+                aws bedrock-agent get-ingestion-job --knowledge-base-id "$KB" --data-source-id "$DS" \
+                  --ingestion-job-id "$JOB" --query ingestionJob.failureReasons --output text
+                exit 1 ;;
+            esac
+            sleep 20
+          done
+          echo "::error::ingestion job $JOB still $STATUS after 30 min"; exit 1

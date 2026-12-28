@@ -2,7 +2,7 @@
 
 How help pages follow the ts-app release that ships their feature, so that the chatbot and the help of an environment never describe a feature the customers of that environment do not have.
 
-**Status.** What exists today: the rules below, the branch `release/3.3.x`, the tag `3.3.105`, the GitHub rulesets (see *Protections*) and the DEV knowledge base following `main` (`kb-sync`). What does not exist yet: the PRD knowledge base and the workflow `kb-sync-prd` that lifts it. Until then, tagging is already worth doing: the tags are the start point of the PRD help.
+**Status.** What exists today: the rules below, the branch `release/3.3.x`, the tag `3.3.105`, the GitHub rulesets (see *Protections*), the DEV knowledge base following `main` (`kb-sync`) and the workflow `kb-sync-prd` that lifts the PRD knowledge base to a tag (see *Lifting PRD*).
 
 ## The model in one paragraph
 
@@ -33,6 +33,23 @@ git push origin 3.4.20
 - **Never move or delete a tag that PRD has used** (the ruleset blocks it for everyone but organisation admins).
 - A ts-app version without help changes needs no tag of its own: the lift uses the highest tag at or below the deployed version.
 
+## Lifting PRD (`kb-sync-prd`)
+
+Run it when a ts-app version is live in PRD, after that version's tag exists (a version without help changes needs no run).
+
+```bash
+gh workflow run kb-sync-prd.yml --repo TrustSource/ts-docs -f tag=3.3.105 -f dry_run=true
+```
+
+Read the run summary (pages built, pages changed since the previous tag, files the sync would delete), then run it again with `dry_run=false`. The workflow builds the pages of the tag with the build script of `main`, syncs them into the PRD help bucket (`--delete`) and starts the ingestion. The ingestion job carries the description `ts-docs tag X.Y.Z`, which is how to tell which docs state PRD has:
+
+```bash
+aws bedrock-agent list-ingestion-jobs --knowledge-base-id <HELP_KB_PRD_ID> --data-source-id <HELP_KB_PRD_DATA_SOURCE_ID> --sort-by attribute=STARTED_AT,order=DESCENDING --max-results 1
+```
+
+- **Back:** run it with the previous tag.
+- The job runs in the GitHub environment `prd`: a required reviewer approves each run, deployments are allowed from `main` only, and the AWS role trusts that environment only. The variables `HELP_KB_PRD_*` are variables of the environment.
+
 ## When a later-release page was merged early: maintenance branch
 
 If `main` already contains a page of a later release, the state of the earlier release is not a commit of `main`. Build it on a branch `release/X.Y.x` from the last good merge and tag that. The first case, as a template:
@@ -59,6 +76,6 @@ Only organisation admins can bypass. Use the bypass only to correct a mistake (f
 
 ## Open points
 
-- Urgent correction of a page that PRD already shows, without a new ts-app version: proposed is a PR into `release/X.Y.x` and a manual run of `kb-sync-prd` on that branch (tag stays untouched). To be decided when `kb-sync-prd` exists.
+- Urgent correction of a page that PRD already shows, without a new ts-app version: proposed is a PR into `release/X.Y.x` and a run of `kb-sync-prd` for that branch. The workflow takes tags only today, so this needs a decision and a small change.
 - The public site is still published from `main`, so it runs ahead of PRD. Publishing it from the tag too would make site and chat identical.
 - ts-app has `develop`, an automatic version tag (`version-tag.yml`) and a CHANGELOG; ts-docs has none of these (decision pending).
