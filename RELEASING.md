@@ -35,6 +35,8 @@ git push origin 3.4.20
 
 ## Lifting PRD (`kb-sync-prd`)
 
+Both knowledge bases get `docs/` without `docs/ce/`: CE users reach the chatbot only with a support contract, which includes the v3 features. A change that only touches CE pages therefore changes nothing in the chat. The public site keeps both editions.
+
 Run it when a ts-app version is live in PRD, after that version's tag exists (a version without help changes needs no run).
 
 ```bash

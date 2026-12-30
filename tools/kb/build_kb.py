@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """Prepare the help pages for the chatbot knowledge base (Amazon Bedrock).
 
-Copies every markdown page from docs/ into an output folder and writes a
-<page>.md.metadata.json sidecar next to it. The sidecar carries the public URL
-of the page (so the chatbot can link to it), the edition (v3, ce, shared) and
-the page title. The output folder is then synced 1:1 into the KB bucket.
+Copies the markdown pages from docs/ into an output folder and writes a
+<page>.md.metadata.json sidecar next to each. The sidecar carries the public URL
+of the page (so the chatbot can link to it), the edition (v3, shared) and the
+page title. The output folder is then synced 1:1 into the KB bucket.
+
+The CE pages (docs/ce/) stay out: CE users reach the chatbot only with a support
+contract, which includes the v3 features, and the CE pages would double the v3
+pages in the search. The public help site keeps both editions.
 
 Usage: python3 tools/kb/build_kb.py [--docs docs] [--out build/kb] [--base-url URL]
 """
@@ -16,7 +20,8 @@ import sys
 from pathlib import Path
 
 DEFAULT_BASE_URL = "https://help.trustsource.io"
-EDITIONS = {"v3", "ce", "shared"}
+EDITIONS = {"v3", "shared"}
+EXCLUDED = {"assets", "ce"}  # top-level folders of docs/ that the chatbot does not get
 
 
 def page_url(base_url, rel):
@@ -41,7 +46,7 @@ def build(docs, out, base_url):
     count = 0
     for src in sorted(docs.rglob("*.md")):
         rel = src.relative_to(docs)
-        if rel.parts[0] == "assets":
+        if rel.parts[0] in EXCLUDED:
             continue
         text = src.read_text(encoding="utf-8")
         edition = rel.parts[0] if rel.parts[0] in EDITIONS else "shared"
